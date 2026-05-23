@@ -1,0 +1,117 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // --- Global Safety Net ---
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    
+    // Auth tokens can be used for basic checks but isAdmin should be server-side verified
+    function isAdmin() {
+      return isSignedIn() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { 
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    }
+
+    // Helper to check if a poll is "special" (permits unauthenticated registration-based voting)
+    function isSpecialPoll(pollId) {
+      return get(/databases/$(database)/documents/polls/$(pollId)).data.get('isSpecial', false) == true;
+    }
+
+    // --- Collections ---
+
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == uid && 
+                    incoming().get('isAdmin', false) == false; // Prevent self-elevation
+      allow update: if (isSignedIn() && request.auth.uid == uid && 
+                    incoming().get('isAdmin', false) == existing().get('isAdmin', false)) || 
+                    isAdmin();
+    }
+
+    match /polls/{pollId} {
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      
+      // Allow incrementing totalVotes for both signed in and special voters
+      allow update: if isAdmin() || (
+        (isSignedIn() || isSpecialPoll(pollId)) && 
+        incoming().diff(existing()).affectedKeys().hasOnly(['totalVotes', 'updatedAt']) &&
+        incoming().totalVotes == existing().totalVotes + 1 &&
+        incoming().updatedAt == request.time
+      );
+      
+      match /candidates/{candidateId} {
+        allow read: if true;
+        allow create, delete: if isAdmin();
+        
+        // Allow incrementing voteCount or viewCount
+        allow update: if isAdmin() || (
+          (isSignedIn() || isSpecialPoll(pollId)) && 
+          (
+            // Action: Vote
+            (incoming().diff(existing()).affectedKeys().hasOnly(['voteCount', 'updatedAt']) && 
+             incoming().voteCount == existing().voteCount + 1 &&
+             incoming().updatedAt == request.time) ||
+            // Action: View
+            (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount']) &&
+             incoming().viewCount == existing().viewCount + 1)
+          )
+        );
+      }
+      
+      match /votes/{voteId} {
+        allow read: if isSignedIn() || isAdmin();
+        // Allow creation if signed in OR it is a special poll and data reflects that
+        allow create: if isAdmin() || 
+          (isSignedIn() && incoming().get('isSpecial', false) == false) ||
+          (incoming().get('isSpecial', false) == true && isSpecialPoll(pollId));
+        allow update, delete: if isAdmin();
+      }
+      
+      match /dailyVotes/{voteId} {
+        allow read: if true;
+        allow create: if isAdmin() || 
+          (isSignedIn() && incoming().get('isSpecial', false) == false) ||
+          (incoming().get('isSpecial', false) == true && isSpecialPoll(pollId));
+        allow update, delete: if isAdmin();
+      }
+
+      match /eligibleIds/{id} {
+        allow read: if true;
+        // CRITICAL FIX: Allow unauthenticated update if it matches the voting transaction
+        allow update: if isAdmin() || (
+          isValidId(id) &&
+          isSpecialPoll(pollId) &&
+          existing().voted == false &&
+          incoming().voted == true &&
+          incoming().votedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['voted', 'votedAt', 'candidateId'])
+        );
+        allow create, delete: if isAdmin();
+      }
+      
+      match /comments/{commentId} {
+        allow read: if true;
+        allow create: if isSignedIn() && 
+                      incoming().uid == request.auth.uid &&
+                      incoming().createdAt == request.time;
+        allow update, delete: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      }
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}

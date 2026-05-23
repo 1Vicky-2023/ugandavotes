@@ -1,0 +1,8 @@
+{
+  "name": "Uganda Votes",
+  "description": "Secure, transparent, and ultra-reliable digital voting platform for non-govt, govt, schools, organizations, and institutions worldwide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
